@@ -89,6 +89,7 @@ public struct HardwareTelemetry: Codable, Equatable, Sendable {
     public let builtInSpeakersMuted: Bool
     public let audioOutputDeviceName: String
     public let hidIdleSeconds: Double
+    public let externalDisplayAwakeAsserted: Bool
     public let isACConnected: Bool
     public let isCharging: Bool
     public let batteryPercent: Int
@@ -105,6 +106,7 @@ public struct HardwareTelemetry: Codable, Equatable, Sendable {
         builtInSpeakersMuted: Bool = false,
         audioOutputDeviceName: String = "Built-in Speakers",
         hidIdleSeconds: Double,
+        externalDisplayAwakeAsserted: Bool = false,
         isACConnected: Bool,
         isCharging: Bool,
         batteryPercent: Int,
@@ -120,6 +122,7 @@ public struct HardwareTelemetry: Codable, Equatable, Sendable {
         self.builtInSpeakersMuted = builtInSpeakersMuted
         self.audioOutputDeviceName = audioOutputDeviceName
         self.hidIdleSeconds = hidIdleSeconds
+        self.externalDisplayAwakeAsserted = externalDisplayAwakeAsserted
         self.isACConnected = isACConnected
         self.isCharging = isCharging
         self.batteryPercent = batteryPercent

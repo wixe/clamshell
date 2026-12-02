@@ -208,8 +208,32 @@ public enum ClamshellPolicy {
             return ClamshellTransition(config: nextConfig, state: nextState, tracker: nextTracker, effects: effects)
         }
 
-        // Open-lid idle timeout:
+        // Open-lid idle timeout (defers while another app holds a display-awake assertion, e.g. video playback):
         if nextConfig.idleDimSeconds > 0 && tel.hidIdleSeconds >= Double(nextConfig.idleDimSeconds) {
+            if tel.externalDisplayAwakeAsserted {
+                if nextIdleBlackout {
+                    nextIdleBlackout = false
+                    nextManualBlackout = false
+                    let restoreVal = max(0.10, min(1.0, nextConfig.savedBrightness))
+                    effects.append(.setBrightness(restoreVal))
+                    nextState.isBacklightBlackedOut = false
+                    nextState.blackoutReason = "Active (Video / App Awake)"
+                    nextState.lastActionReason = String(format: "Video / app display-awake detected → Restored brightness to %.0f%%", restoreVal * 100.0)
+                } else if !nextManualBlackout {
+                    nextState.isBacklightBlackedOut = false
+                    nextState.blackoutReason = "Active (Video / App Awake)"
+                }
+                if configChanged {
+                    effects.insert(.saveConfig(nextConfig), at: 0)
+                }
+                let nextTracker = ClamshellTracker(
+                    wasClamshellClosed: false,
+                    wasIdleBlackedOut: nextIdleBlackout,
+                    manualBlackoutActive: nextManualBlackout
+                )
+                return ClamshellTransition(config: nextConfig, state: nextState, tracker: nextTracker, effects: effects)
+            }
+
             if !nextIdleBlackout {
                 if brightnessReadable && tel.currentBrightness > 0.03 {
                     nextConfig.savedBrightness = tel.currentBrightness

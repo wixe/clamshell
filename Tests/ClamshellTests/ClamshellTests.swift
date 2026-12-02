@@ -211,4 +211,144 @@ final class ClamshellTests: XCTestCase {
         XCTAssertFalse(UnixSocketClient.isSuccess(UnixSocketClient.send("FLOOR 99", socketPath: sockPath)))
         XCTAssertFalse(UnixSocketClient.isSuccess(UnixSocketClient.send("IDLE -5", socketPath: sockPath)))
     }
+
+    func testExternalDisplayAwakeAssertionFiltering() {
+        let ownPID: Int32 = 100
+        // Only own PID or another Clamshell process holding display assertion -> false
+        let onlyClamshell: [Int32: [[String: Any]]] = [
+            ownPID: [["AssertType": "PreventUserIdleDisplaySleep", "AssertName": "Video", "AssertLevel": 255]],
+            200: [["AssertType": "PreventUserIdleDisplaySleep", "AssertName": "Clamshell Keep-Awake Engine (WindowServer Online)", "AssertLevel": 255]],
+            300: [["AssertType": "PreventUserIdleSystemSleep", "AssertName": "Background Sync", "AssertLevel": 255]],
+            400: [["AssertType": "PreventUserIdleDisplaySleep", "AssertName": "Paused Video", "AssertLevel": 0]]
+        ]
+        XCTAssertFalse(HardwareMonitor.hasExternalDisplayAwakeAssertion(in: onlyClamshell, ownPID: ownPID))
+
+        // Browser / video player holding PreventUserIdleDisplaySleep -> true
+        var withVideo = onlyClamshell
+        withVideo[500] = [["AssertType": "PreventUserIdleDisplaySleep", "AssertName": "Video Wake Lock", "AssertLevel": 255]]
+        XCTAssertTrue(HardwareMonitor.hasExternalDisplayAwakeAssertion(in: withVideo, ownPID: ownPID))
+
+        // Legacy NoDisplaySleepAssertion -> true
+        let withLegacy: [Int32: [[String: Any]]] = [
+            600: [["AssertType": "NoDisplaySleepAssertion", "AssertName": "VLC media playback", "AssertLevel": 1]]
+        ]
+        XCTAssertTrue(HardwareMonitor.hasExternalDisplayAwakeAssertion(in: withLegacy, ownPID: ownPID))
+    }
+
+    func testFunctionalPolicyDefersIdleDimDuringVideoPlayback() {
+        let now = 1_795_000_000.0
+        let cfg = ClamshellConfig(idleDimSeconds: 300, savedBrightness: 0.70)
+
+        // 1. Open lid, idle > 300s, video playing -> does NOT dim
+        let videoTel = HardwareTelemetry(
+            isClamshellClosed: false,
+            currentBrightness: 0.70,
+            displayOnline: true,
+            displayResolution: "1680×1050",
+            hidIdleSeconds: 450.0,
+            externalDisplayAwakeAsserted: true,
+            isACConnected: true,
+            isCharging: false,
+            batteryPercent: 80,
+            wattageW: 0,
+            sleepDisabledKernel: true,
+            screenLocked: false,
+            thermalState: "Nominal"
+        )
+        let deferredStep = ClamshellPolicy.evaluate(
+            config: cfg,
+            state: .initial,
+            tracker: ClamshellTracker(wasClamshellClosed: false),
+            telemetry: videoTel,
+            brightnessReadable: true,
+            nowEpoch: now
+        )
+        XCTAssertFalse(deferredStep.state.isBacklightBlackedOut)
+        XCTAssertEqual(deferredStep.state.blackoutReason, "Active (Video / App Awake)")
+        XCTAssertFalse(deferredStep.effects.contains {
+            if case .setBrightness = $0 { return true }
+            return false
+        })
+
+        // 2. Video stops while still idle -> dims to 0%
+        let stoppedTel = HardwareTelemetry(
+            isClamshellClosed: false,
+            currentBrightness: 0.70,
+            displayOnline: true,
+            displayResolution: "1680×1050",
+            hidIdleSeconds: 460.0,
+            externalDisplayAwakeAsserted: false,
+            isACConnected: true,
+            isCharging: false,
+            batteryPercent: 80,
+            wattageW: 0,
+            sleepDisabledKernel: true,
+            screenLocked: false,
+            thermalState: "Nominal"
+        )
+        let dimmedStep = ClamshellPolicy.evaluate(
+            config: deferredStep.config,
+            state: deferredStep.state,
+            tracker: deferredStep.tracker,
+            telemetry: stoppedTel,
+            brightnessReadable: true,
+            nowEpoch: now + 10
+        )
+        XCTAssertTrue(dimmedStep.state.isBacklightBlackedOut)
+        XCTAssertTrue(dimmedStep.effects.contains(.setBrightness(0.0)))
+
+        // 3. Video resumes while idle-dimmed -> restores brightness
+        let resumedTel = HardwareTelemetry(
+            isClamshellClosed: false,
+            currentBrightness: 0.0,
+            displayOnline: true,
+            displayResolution: "1680×1050",
+            hidIdleSeconds: 470.0,
+            externalDisplayAwakeAsserted: true,
+            isACConnected: true,
+            isCharging: false,
+            batteryPercent: 80,
+            wattageW: 0,
+            sleepDisabledKernel: true,
+            screenLocked: false,
+            thermalState: "Nominal"
+        )
+        let restoredStep = ClamshellPolicy.evaluate(
+            config: dimmedStep.config,
+            state: dimmedStep.state,
+            tracker: dimmedStep.tracker,
+            telemetry: resumedTel,
+            brightnessReadable: true,
+            nowEpoch: now + 20
+        )
+        XCTAssertFalse(restoredStep.state.isBacklightBlackedOut)
+        XCTAssertTrue(restoredStep.effects.contains(.setBrightness(0.70)))
+
+        // 4. Closing lid STILL blacks out even when a video is playing
+        let closedVideoTel = HardwareTelemetry(
+            isClamshellClosed: true,
+            currentBrightness: 0.70,
+            displayOnline: true,
+            displayResolution: "1680×1050",
+            hidIdleSeconds: 0.0,
+            externalDisplayAwakeAsserted: true,
+            isACConnected: true,
+            isCharging: false,
+            batteryPercent: 80,
+            wattageW: 0,
+            sleepDisabledKernel: true,
+            screenLocked: false,
+            thermalState: "Nominal"
+        )
+        let closedStep = ClamshellPolicy.evaluate(
+            config: restoredStep.config,
+            state: restoredStep.state,
+            tracker: restoredStep.tracker,
+            telemetry: closedVideoTel,
+            brightnessReadable: true,
+            nowEpoch: now + 30
+        )
+        XCTAssertTrue(closedStep.state.isBacklightBlackedOut)
+        XCTAssertTrue(closedStep.effects.contains(.setBrightness(0.0)))
+    }
 }

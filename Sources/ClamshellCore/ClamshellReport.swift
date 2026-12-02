@@ -34,6 +34,7 @@ public enum ClamshellReport {
                 "built_in_speakers_muted": telemetry.builtInSpeakersMuted,
                 "audio_output_device": telemetry.audioOutputDeviceName,
                 "hid_idle_seconds": Int(telemetry.hidIdleSeconds.rounded()),
+                "external_display_awake_asserted": telemetry.externalDisplayAwakeAsserted,
                 "ac_connected": telemetry.isACConnected,
                 "is_charging": telemetry.isCharging,
                 "battery_percent": telemetry.batteryPercent,

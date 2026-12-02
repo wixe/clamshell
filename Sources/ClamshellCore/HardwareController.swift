@@ -392,7 +392,9 @@ public final class HardwareMonitor {
     public func readGuardSnapshot(includeIdleTime: Bool) -> (telemetry: HardwareTelemetry, brightnessReadable: Bool) {
         autoreleasepool {
             let rootStatus = readPMRootDomain(includeScreenLocked: false)
-            let idleSec = (!rootStatus.clamshellClosed && includeIdleTime) ? readHIDIdleSeconds() : 0.0
+            let checkIdle = !rootStatus.clamshellClosed && includeIdleTime
+            let idleSec = checkIdle ? readHIDIdleSeconds() : 0.0
+            let extDisplayAwake = checkIdle ? readExternalDisplayAwakeAsserted() : false
             let batt = readBatteryInfo(maxAge: 10.0)
             let rawBright = DisplayBacklightController.shared.readBrightness()
             let brightness = rawBright ?? 0.0
@@ -406,6 +408,7 @@ public final class HardwareMonitor {
                 builtInSpeakersMuted: speakersMuted,
                 audioOutputDeviceName: "",
                 hidIdleSeconds: idleSec,
+                externalDisplayAwakeAsserted: extDisplayAwake,
                 isACConnected: batt.isAC,
                 isCharging: batt.isCharging,
                 batteryPercent: batt.percent,
@@ -422,6 +425,7 @@ public final class HardwareMonitor {
         autoreleasepool {
             let rootStatus = readPMRootDomain(includeScreenLocked: true)
             let idleSec = readHIDIdleSeconds()
+            let extDisplayAwake = readExternalDisplayAwakeAsserted()
             let batt = readBatteryInfo(maxAge: 1.0)
             let brightness = DisplayBacklightController.shared.getBrightness()
             let speakersMuted = AudioOutputController.shared.isBuiltInSpeakersMuted()
@@ -450,6 +454,7 @@ public final class HardwareMonitor {
                 builtInSpeakersMuted: speakersMuted,
                 audioOutputDeviceName: outDevice,
                 hidIdleSeconds: idleSec,
+                externalDisplayAwakeAsserted: extDisplayAwake,
                 isACConnected: batt.isAC,
                 isCharging: batt.isCharging,
                 batteryPercent: batt.percent,
@@ -531,6 +536,55 @@ public final class HardwareMonitor {
             return max(0.0, num.doubleValue / 1_000_000_000.0)
         }
         return 0.0
+    }
+
+    /// Pure filter for `IOPMCopyAssertionsByProcess` entries: returns true when any process
+    /// other than Clamshell holds an active display-awake assertion (e.g. video playback, calls, presentations).
+    public static func hasExternalDisplayAwakeAssertion(
+        in assertionsByPID: [Int32: [[String: Any]]],
+        ownPID: Int32 = getpid()
+    ) -> Bool {
+        for (pid, assertions) in assertionsByPID {
+            if pid == ownPID { continue }
+            for entry in assertions {
+                guard let type = entry["AssertType"] as? String else { continue }
+                guard type == "PreventUserIdleDisplaySleep" || type == "NoDisplaySleepAssertion" else {
+                    continue
+                }
+                if let level = entry["AssertLevel"] as? NSNumber, level.intValue == 0 {
+                    continue
+                }
+                if let name = entry["AssertName"] as? String, name.hasPrefix("Clamshell ") {
+                    continue
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private func readExternalDisplayAwakeAsserted() -> Bool {
+        var dictRef: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&dictRef) == kIOReturnSuccess,
+              let raw = dictRef?.takeRetainedValue() as? [AnyHashable: Any] else {
+            return false
+        }
+        var parsed: [Int32: [[String: Any]]] = [:]
+        parsed.reserveCapacity(raw.count)
+        for (key, value) in raw {
+            let pid: Int32
+            if let num = key as? NSNumber {
+                pid = num.int32Value
+            } else if let str = key as? String, let v = Int32(str) {
+                pid = v
+            } else {
+                continue
+            }
+            if let list = value as? [[String: Any]] {
+                parsed[pid] = list
+            }
+        }
+        return Self.hasExternalDisplayAwakeAssertion(in: parsed)
     }
 
     private func readBatteryInfo(maxAge: TimeInterval) -> (isAC: Bool, isCharging: Bool, percent: Int, wattageW: Double) {
